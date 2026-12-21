@@ -16,7 +16,7 @@ permissions:
 
 jobs:
     release:
-        uses: HeroicLands/.github/.gitea/workflows/release-npm-package.yml@0d732a7d56cd67262c53908be9d19b08d7a092e7 # main
+        uses: HeroicLands/.github/.gitea/workflows/release-npm-package.yml@f0b4919bba1abe59bfca280bca1405f5634ee36e # main
         # By name, never `secrets: inherit`.
         secrets:
             RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
