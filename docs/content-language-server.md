@@ -19,13 +19,13 @@ Without an argument the executable runs the language server on stdio. It also ac
 
 The first command above prints the private JSONL path. The second is manual recovery when a file operation did not trigger a rebuild; it prints the path on success and exits nonzero on failure. Restarting the server also rebuilds from saved source. A failed rebuild leaves the complete prior snapshot in place. If there is no valid prior snapshot, navigation reports that no index is available.
 
-| LSP request                       | Behavior                                                                                                                                                       |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `textDocument/definition`         | Follows an Address or wikilink to the indexed note. An anchor lands on its indexed line.                                                                       |
-| `textDocument/completion`         | Completes unfinished wikilinks, anchors, and declared frontmatter Address values or keys.                                                                      |
-| `workspace/symbol`                | Finds notes by name, alternate name, ASCII name, shortcode, or Address. Field and project prefixes narrow the saved index. One result appears per source note. |
-| `textDocument/references`         | Finds authored wikilinks, embeds, and declared frontmatter Address values or keys. Ordinary prose is excluded.                                                 |
-| `textDocument/publishDiagnostics` | Reports invalid complete links, embeds, anchors, and declared frontmatter Address targets in open notes.                                                       |
+| LSP request                       | Behavior                                                                                                                                                             |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `textDocument/definition`         | Follows an Address or wikilink to the indexed note, from anywhere inside the link's brackets, label and embed options included. An anchor lands on its indexed line. |
+| `textDocument/completion`         | Completes unfinished wikilinks, anchors, and declared frontmatter Address values or keys.                                                                            |
+| `workspace/symbol`                | Finds notes by name, alternate name, ASCII name, shortcode, or Address. Field and project prefixes narrow the saved index. One result appears per source note.       |
+| `textDocument/references`         | Finds authored wikilinks, embeds, and declared frontmatter Address values or keys. Ordinary prose is excluded.                                                       |
+| `textDocument/publishDiagnostics` | Reports invalid complete links, embeds, anchors, and declared frontmatter Address targets in open notes.                                                             |
 
 Reference search uses indexed frontmatter to select candidates and reads saved Markdown source for exact ranges and body links. Unsaved edits identify the target under the cursor but do not enter workspace search. The server writes only LSP messages to stdout and uses UTF-16 positions.
 

@@ -712,6 +712,12 @@ export class ContentWorkspace {
                     start,
                     start + (parsed.target || parsed.anchor).length,
                 ),
+                extent: location(
+                    file,
+                    text,
+                    bodyStart + match.index,
+                    bodyStart + match.index + match[0].length,
+                ),
             });
         }
         for (const embed of embedsIn(linkText)) {
@@ -727,6 +733,12 @@ export class ContentWorkspace {
                 kind: "embed",
                 labelled: embed.labelled,
                 location: location(file, text, start, start + embed.written.length),
+                extent: location(
+                    file,
+                    text,
+                    bodyStart + embed.index,
+                    bodyStart + embed.index + embed.length,
+                ),
             });
         }
         if (!bodyStart || !includeFrontmatter) return found;
@@ -922,7 +934,10 @@ export class ContentWorkspace {
         if (offset < 0) return null;
         const file = fileURLToPath(uri);
         const reference = this.referencesInText(text, file, projects).find(
-            ({ location: source }) => {
+            ({ location: written, extent }) => {
+                // A body link or embed answers anywhere in its brackets, label
+                // and options included; findings stay on the Address.
+                const source = extent ?? written;
                 const start = offsetAt(text, source.range.start);
                 const end = offsetAt(text, source.range.end);
                 return start <= offset && offset <= end;

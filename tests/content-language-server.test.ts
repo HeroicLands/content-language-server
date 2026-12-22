@@ -1423,3 +1423,119 @@ describe("published index records", () => {
         expect(status[0]).toContain("address.canonical");
     });
 });
+
+describe("wikilink labels with spaces", () => {
+    const labels = [
+        "[[lore-alpha|the Mahanodi]]",
+        "[[lore-alpha#history|a name of your own]]",
+        "[[lore-alpha|Vilérian Empire]]",
+        "[[lore-alpha|the clubs' tale of a scribe]]",
+        "[[lore-alpha|Plain]]",
+    ];
+    const line = labels.join(" ") + "\n";
+
+    function setup(text: string): string {
+        const source = note("Source.md", text);
+        savedLore("Alpha.md", "alpha", "Ályra");
+        index([alpha]);
+        return source;
+    }
+
+    it("follows a link from every character between its brackets", () => {
+        const source = setup(line);
+        const target = pathToFileURL(path.join(root, "assets/content/Alpha.md")).href;
+        for (const label of labels) {
+            const start = line.indexOf(label);
+            for (let offset = start; offset <= start + label.length; offset++) {
+                const found = workspace.definition(source, { line: 0, character: offset });
+                expect(found, `${label} at ${offset - start}`).toBeTruthy();
+                expect((found as any).uri).toBe(target);
+            }
+        }
+        expect(
+            workspace.definition(source, { line: 0, character: line.indexOf(" [[") + 0 }),
+        ).toBeTruthy();
+    });
+
+    it("lands on the anchor line from the label of an anchored link", () => {
+        const source = setup(line);
+        const inLabel = line.indexOf("name of your");
+        const found: any = workspace.definition(source, { line: 0, character: inLabel });
+        expect(found.range.start.line).toBe(6);
+    });
+
+    it("finds references from a label and reports one per link", () => {
+        const source = setup(line);
+        const found = workspace.references(source, {
+            line: 0,
+            character: line.indexOf("Mahanodi"),
+        });
+        expect(found.map((item: any) => item.range.start.character)).toEqual(
+            labels.map((label) => line.indexOf(label) + 2),
+        );
+    });
+
+    it("reports a finding at the Address of a link whose label has spaces", () => {
+        const text = "[[lore-missing|the Mahanodi]] [[lore-alpha#absent|a name of your own]]\n";
+        const source = setup(text);
+        const found = workspace.diagnostics(source);
+        expect(found.map((item) => item.range.start.character)).toEqual([2, 32]);
+        expect(found.map((item) => item.range.end.character)).toEqual([14, 42]);
+    });
+
+    it("follows links in list items and table cells", () => {
+        const text =
+            "- see [[lore-alpha|the Mahanodi]] and [[lore-alpha|Vilérian Empire]]\n" +
+            "\n| Name | Link |\n| --- | --- |\n| x | [[lore-alpha\\|the clubs' tale]] |\n";
+        const source = setup(text);
+        for (const [needle, row] of [
+            ["Mahanodi", 0],
+            ["Empire", 0],
+            ["clubs", 4],
+        ] as const) {
+            const lineText = text.split("\n")[row];
+            const found: any = workspace.definition(source, {
+                line: row,
+                character: lineText.indexOf(needle),
+            });
+            expect(found?.uri, needle).toContain("Alpha.md");
+        }
+        expect(workspace.diagnostics(source)).toEqual([]);
+    });
+
+    it("follows an embed from its label and its options", () => {
+        const text = "![[icon-sun|the bright sun]]{width=40}\n";
+        const source = note("Source.md", text);
+        const asset = path.join(root, "assets/icons/sun.webp");
+        fs.mkdirSync(path.dirname(asset), { recursive: true });
+        fs.writeFileSync(asset, "image bytes");
+        index([
+            {
+                package: "test",
+                type: "icon",
+                shortcode: "sun",
+                address: { canonical: "test-none-icon-sun" },
+                asset: { path: "icons/sun.webp" },
+            },
+        ]);
+        for (const needle of ["sun|", "bright", "]]", "width"]) {
+            const found: any = workspace.definition(source, {
+                line: 0,
+                character: text.indexOf(needle) + 1,
+            });
+            expect(found?.uri, needle).toBe(pathToFileURL(asset).href);
+        }
+    });
+
+    it("keeps frontmatter Address values and plain prose as they were", () => {
+        const text =
+            "---\ntype: affiliation\nshortcode: source\ndata:\n  relations:\n    lore-alpha: friendly\n---\n" +
+            "Alpha is not a link here, and neither is the Mahanodi.\n";
+        const source = setup(text);
+        expect(
+            workspace.definition(source, { line: 5, character: 6 })?.uri ??
+                (workspace.definition(source, { line: 5, character: 6 }) as any),
+        ).toBeTruthy();
+        expect(workspace.definition(source, { line: 7, character: 46 })).toBeNull();
+    });
+});
