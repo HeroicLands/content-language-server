@@ -1677,3 +1677,156 @@ describe("an editor index without artwork", () => {
         expect(published.at(-1)).toEqual([]);
     });
 });
+
+describe("document links", () => {
+    const alphaFile = () => pathToFileURL(path.join(root, "assets/content/Alpha.md")).href;
+
+    /** The range a link covers: the text between `[[` and `]]` of NEEDLE on ROW. */
+    function inner(text: string, row: number, needle: string) {
+        const lineText = text.split("\n")[row];
+        const open = lineText.indexOf(needle) + needle.indexOf("[[") + 2;
+        const close = lineText.indexOf("]]", open);
+        return { start: { line: row, character: open }, end: { line: row, character: close } };
+    }
+
+    function links(source: string) {
+        return respond(workspace, {
+            method: "textDocument/documentLink",
+            params: { textDocument: { uri: source } },
+        }) as any[];
+    }
+
+    it("advertises document links without a resolve step", () => {
+        const result: any = respond(workspace, { method: "initialize", params: {} });
+        expect(result.capabilities.documentLinkProvider).toEqual({ resolveProvider: false });
+    });
+
+    it("covers the whole text between the brackets of every link on one line", () => {
+        const written = [
+            "[[lore-alpha|Plain]]",
+            "[[lore-alpha|the Mahanodi]]",
+            "[[lore-alpha|the clubs' tale]]",
+            "[[lore-alpha|Vilérian Empire]]",
+            "[[lore-alpha#history|a name of your own]]",
+        ];
+        const text = "Ályra: " + written.join(" and ") + ".\n";
+        const source = note("Source.md", text);
+        savedLore("Alpha.md", "alpha", "Ályra");
+        index([alpha]);
+        expect(links(source)).toEqual(
+            written.map((link) => ({
+                range: inner(text, 0, link),
+                target: alphaFile() + (link.includes("#history") ? "#L7" : ""),
+                tooltip: "test-note-lore-alpha" + (link.includes("#history") ? "#history" : ""),
+            })),
+        );
+    });
+
+    it("links a same-note anchor to its own line", () => {
+        const text = "See [[#history|History]].\n";
+        const source = note("Alpha.md", text);
+        index([alpha]);
+        expect(links(source)).toEqual([
+            expect.objectContaining({
+                range: inner(text, 0, "[[#history"),
+                target: alphaFile() + "#L7",
+            }),
+        ]);
+    });
+
+    it("covers an escaped table pipe and leaves unresolved targets without a link", () => {
+        const text =
+            "| Name | Link |\n| --- | --- |\n| x | [[lore-alpha\\|the clubs' tale]] |\n" +
+            "\n[[lore-missing|Missing]] [[lore-alpha#absent|Absent]] [[not an address|Odd]]\n";
+        const source = note("Source.md", text);
+        savedLore("Alpha.md", "alpha", "Ályra");
+        index([alpha]);
+        expect(links(source)).toEqual([
+            expect.objectContaining({
+                range: inner(text, 2, "[[lore-alpha"),
+                target: alphaFile(),
+            }),
+        ]);
+        expect(text.split("\n")[2].slice(8, inner(text, 2, "[[").end.character)).toBe(
+            "lore-alpha\\|the clubs' tale",
+        );
+    });
+
+    it("covers an embed's text without its marker or options", () => {
+        const text = "![[icon-sun|the bright sun]]{width=40}\n";
+        const source = note("Source.md", text);
+        const asset = path.join(root, "assets/icons/sun.webp");
+        fs.mkdirSync(path.dirname(asset), { recursive: true });
+        fs.writeFileSync(asset, "image bytes");
+        index([
+            {
+                package: "test",
+                type: "icon",
+                shortcode: "sun",
+                address: { canonical: "test-none-icon-sun" },
+                asset: { path: "icons/sun.webp" },
+            },
+        ]);
+        expect(links(source)).toEqual([
+            {
+                range: { start: { line: 0, character: 3 }, end: { line: 0, character: 26 } },
+                target: pathToFileURL(asset).href,
+                tooltip: "test-none-icon-sun",
+            },
+        ]);
+    });
+
+    it("links declared frontmatter Address values without their quotes", () => {
+        const text =
+            '---\ntype: affiliation\nshortcode: source\ndata:\n  relations:\n    "lore-alpha": friendly\n    lore-missing: hostile\n---\nBody.\n';
+        const source = note("Source.md", text);
+        savedLore("Alpha.md", "alpha", "Ályra");
+        index([alpha]);
+        expect(links(source)).toEqual([
+            expect.objectContaining({
+                range: { start: { line: 5, character: 5 }, end: { line: 5, character: 15 } },
+                target: alphaFile(),
+            }),
+        ]);
+    });
+
+    it("links into a configured foreign root from an unsaved buffer", () => {
+        const source = note("Source.md", "Saved.\n");
+        savedLore("Alpha.md", "alpha", "Local");
+        const foreign = foreignProject();
+        const target = foreign.save(
+            "Beta.md",
+            "---\ntype: lore\nshortcode: beta\nname:\n  full: Beta\n---\n",
+        );
+        respond(workspace, {
+            method: "initialize",
+            params: { initializationOptions: { foreignRoots: [foreign.directory] } },
+        });
+        index([alpha]);
+        indexFor(workspace.foreignWorkspace(foreign.directory), [
+            {
+                ...alpha,
+                package: "other",
+                shortcode: "beta",
+                name: { full: "Beta" },
+                address: { slug: "lore-beta", canonical: "other-note-lore-beta" },
+                anchors: [{ slug: "roads", line: 3, name: "Roads" }],
+                file: { path: "Beta.md" },
+            },
+        ]);
+        const text =
+            "See [[other-note-lore-beta#roads|the Beta roads]] and [[lore-alpha|Local]].\n";
+        respond(workspace, {
+            method: "textDocument/didOpen",
+            params: { textDocument: { uri: source, text } },
+        });
+        expect(links(source)).toEqual([
+            {
+                range: inner(text, 0, "[[other-note"),
+                target: target + "#L3",
+                tooltip: "other-note-lore-beta#roads",
+            },
+            expect.objectContaining({ range: inner(text, 0, "[[lore-alpha"), target: alphaFile() }),
+        ]);
+    });
+});

@@ -24,6 +24,7 @@ The first command above prints the private JSONL path. The second is manual reco
 | LSP request                       | Behavior                                                                                                                                                             |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `textDocument/definition`         | Follows an Address or wikilink to the indexed note, from anywhere inside the link's brackets, label and embed options included. An anchor lands on its indexed line. |
+| `textDocument/documentLink`       | Marks each wikilink, embed, and declared frontmatter Address whose target resolves as a link to the note or asset that definition opens.                             |
 | `textDocument/completion`         | Completes unfinished wikilinks, anchors, and declared frontmatter Address values or keys.                                                                            |
 | `workspace/symbol`                | Finds notes by name, alternate name, ASCII name, shortcode, or Address. Field and project prefixes narrow the saved index. One result appears per source note.       |
 | `textDocument/references`         | Finds authored wikilinks, embeds, and declared frontmatter Address values or keys. Ordinary prose is excluded.                                                       |
@@ -38,6 +39,24 @@ The server checks a complete `[[Address|Text]]` link, `![[Address|Text]]` embed,
 Open buffer text supplies the exact source positions, including UTF-16 offsets for non-ASCII text. The index supplies target metadata; unsaved edits in another note do not change resolution. The server waits 300 milliseconds after the latest edit before publishing diagnostics, then checks again after a save or index rebuild. Closing a document clears its findings.
 
 An explicitly configured foreign project can be searched even when it is not a declared build dependency. A reference to that project's content is diagnosed until the citing package declares the dependency in `package-build.config.yaml`. When the index of the current package or a declared foreign package is unavailable, the diagnostic is a warning that says why: the last rebuild error, or that no configured foreign root provides the package. It does not claim the target is missing. A missing current index leaves links into available foreign indexes checked. A dependency with `contentIndex: false` cannot provide content targets.
+
+### Document links
+
+A document link marks a span of text that the editor shows as a link. The server returns one document link for each complete wikilink, embed, and declared frontmatter Address whose target resolves. A link whose target does not resolve gets no document link; its diagnostic says why.
+
+The link covers all the text between `[[` and `]]`: the Address, the `#anchor`, and the `|label`. In `[[place-dunavarre|Dúnavarre]]` the link covers `place-dunavarre|Dúnavarre`. An embed's link covers the same text, so the leading `!` and any options in braces after `]]` are outside it. In a table cell the escaped `\|` stays inside the link. A frontmatter link covers the Address value without its quotes.
+
+The target is the `file://` URI of the note or asset that go-to-definition opens. A link with an anchor adds `#L<line>`, where the line is the 1-based line of the anchor in the indexed note. VS Code opens a `file://` URI with that fragment at the named line. The tooltip is the target's canonical Address, followed by the anchor. Open buffer text supplies the link positions, and the saved index supplies the targets, as it does for diagnostics.
+
+VS Code underlines every document link while the note is open. A modifier-click opens the target.
+
+#### VS Code's built-in Markdown support
+
+VS Code's built-in Markdown extension also reads wikilink text. It treats the inner `[place-eilwith|Eilwith]` of `[[place-eilwith|Eilwith]]` as a shortcut reference link. A shortcut reference link points to a definition line such as `[place-eilwith|Eilwith]: target`. Content notes have no such definitions.
+
+- **Validation.** When `markdown.validate.enabled` is on, the built-in extension reports "No link definition found" on every wikilink. An extension that starts this server should set `markdown.validate.referenceLinks.enabled` to `ignore` for content notes. That setting turns off this one check and leaves the other Markdown checks alone.
+- **Links.** The built-in extension draws no link for a reference without a definition. When a matching definition does exist, it reports its own link over the same text as this server's link. VS Code keeps only one of two overlapping links from different providers: the one from the provider it ranks higher. That choice is VS Code behavior, outside this server's control. This server's range covers the whole of the built-in link's range, so no part of a wikilink shows the built-in link alone.
+- **Coloring.** The Markdown grammar colors the bracketed text of a wikilink as a reference link only when that text has no whitespace. `[[place-eilwith|Eilwith]]` gets that coloring, and `[[place-ironfells|the Aiòrnfells]]` does not. The color theme decides whether the coloring includes an underline. This server's document links are the same on both kinds of label.
 
 ### Address completion
 
@@ -80,4 +99,4 @@ Plain `workspace/symbol` queries search names, alternate names, shortcodes, and 
 
 ## Editor integration
 
-An LSP client starts the executable with the content project as its working directory and associates it with Markdown notes under the configured content directory. The process handles `initialize`, `shutdown`, `exit`, full and incremental document synchronization, save and file-operation notifications, configuration changes, definition, completion, references, diagnostics, and workspace symbols. It does not advertise rename or document symbols. An editor integration supplies its own installation, project discovery, and UI commands.
+An LSP client starts the executable with the content project as its working directory and associates it with Markdown notes under the configured content directory. The process handles `initialize`, `shutdown`, `exit`, full and incremental document synchronization, save and file-operation notifications, configuration changes, definition, document links, completion, references, diagnostics, and workspace symbols. It does not advertise rename or document symbols. An editor integration supplies its own installation, project discovery, and UI commands.

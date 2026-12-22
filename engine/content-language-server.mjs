@@ -765,6 +765,12 @@ export class ContentWorkspace {
                     start,
                     start + (parsed.target || parsed.anchor).length,
                 ),
+                span: location(
+                    file,
+                    text,
+                    bodyStart + match.index + 2,
+                    bodyStart + match.index + 2 + match[1].length,
+                ),
                 extent: location(
                     file,
                     text,
@@ -786,6 +792,12 @@ export class ContentWorkspace {
                 kind: "embed",
                 labelled: embed.labelled,
                 location: location(file, text, start, start + embed.written.length),
+                span: location(
+                    file,
+                    text,
+                    start,
+                    bodyStart + embed.index + embed.all.indexOf("]]"),
+                ),
                 extent: location(
                     file,
                     text,
@@ -832,6 +844,8 @@ export class ContentWorkspace {
                 const record = this.resolve(value, defaults, projects);
                 if (!record && !includeUnresolved) return;
                 const start = yamlStart + part.range[0];
+                const end = yamlStart + part.range[1];
+                const quoted = /^(["']).*\1$/s.test(text.slice(start, end)) ? 1 : 0;
                 found.push({
                     record,
                     anchor: "",
@@ -839,7 +853,8 @@ export class ContentWorkspace {
                     defaults,
                     kind: "frontmatter",
                     accepts: position.accepts,
-                    location: location(file, text, start, yamlStart + part.range[1]),
+                    location: location(file, text, start, end),
+                    span: location(file, text, start + quoted, end - quoted),
                 });
             };
             if (position.shape === "keys" && YAML.isMap(node)) {
@@ -1033,21 +1048,22 @@ export class ContentWorkspace {
         return { record, anchor: "", written, defaults: {} };
     }
 
-    definition(uri, position) {
-        const projects = this.indexedWorkspaces(true);
-        const source = this.sourceWorkspace(uri, projects);
-        const target = source.targetAt(uri, position, projects);
-        if (!target) return null;
+    /**
+     * The files a target opens, with the 1-based line of its anchor, in
+     * definition order. A target whose anchor its note does not index opens
+     * nothing.
+     */
+    targetFiles(target, projects) {
         const candidates =
             target.written ?
-                source.resolveCandidates(target.written, target.defaults, projects)
-            :   [{ record: target.record, project: source }];
-        const locations = [];
+                this.resolveCandidates(target.written, target.defaults, projects)
+            :   [{ record: target.record, project: this }];
+        const found = [];
         for (const { record, project } of candidates) {
             const file = project.fileFor(record);
             if (!file) continue;
             if (record.asset) {
-                locations.push({ uri: pathToFileURL(file).href, range: EMPTY_RANGE });
+                found.push({ record, file, asset: true, line: null });
                 continue;
             }
             const line =
@@ -1057,6 +1073,22 @@ export class ContentWorkspace {
                     )?.line
                 :   null;
             if (target.anchor && !line) continue;
+            found.push({ record, file, asset: false, line });
+        }
+        return found;
+    }
+
+    definition(uri, position) {
+        const projects = this.indexedWorkspaces(true);
+        const source = this.sourceWorkspace(uri, projects);
+        const target = source.targetAt(uri, position, projects);
+        if (!target) return null;
+        const locations = [];
+        for (const { file, asset, line } of source.targetFiles(target, projects)) {
+            if (asset) {
+                locations.push({ uri: pathToFileURL(file).href, range: EMPTY_RANGE });
+                continue;
+            }
             const targetText = fs.readFileSync(file, "utf8");
             const offset = line ? offsetAt(targetText, { line: line - 1, character: 0 }) : 0;
             locations.push(location(file, targetText, offset, offset));
@@ -1066,6 +1098,36 @@ export class ContentWorkspace {
             : locations.length ? locations
             : null
         );
+    }
+
+    /**
+     * A document link over the text between the brackets of each wikilink and
+     * embed whose target resolves, and over each resolved declared frontmatter
+     * Address. The target is the file that go-to-definition opens, with a
+     * `#L<line>` fragment for an anchor. An unresolved target has no link.
+     */
+    documentLinks(uri) {
+        const text = this.text(uri);
+        if (text == null) return [];
+        try {
+            this.requireIndex();
+        } catch {
+            // A missing local index leaves the configured foreign indexes in use.
+        }
+        const projects = [this, ...this.foreignIndexes()];
+        const source = this.sourceWorkspace(uri, projects);
+        const links = [];
+        for (const reference of source.referencesInText(text, fileURLToPath(uri), projects)) {
+            const [opened] = source.targetFiles(reference, projects);
+            if (!opened) continue;
+            const canonical = opened.record.address?.canonical ?? noteName(opened.record);
+            links.push({
+                range: reference.span.range,
+                target: pathToFileURL(opened.file).href + (opened.line ? `#L${opened.line}` : ""),
+                tooltip: reference.anchor ? `${canonical}#${reference.anchor}` : canonical,
+            });
+        }
+        return links;
     }
 
     symbols(query) {
@@ -1176,6 +1238,7 @@ export function respond(workspace, message) {
                     positionEncoding: "utf-16",
                     textDocumentSync: { openClose: true, change: 2, save: true },
                     definitionProvider: true,
+                    documentLinkProvider: { resolveProvider: false },
                     completionProvider: { triggerCharacters: ["[", "#", "-"] },
                     referencesProvider: true,
                     workspaceSymbolProvider: true,
@@ -1236,6 +1299,8 @@ export function respond(workspace, message) {
         }
         case "textDocument/definition":
             return workspace.definition(params.textDocument.uri, params.position);
+        case "textDocument/documentLink":
+            return workspace.documentLinks(params.textDocument.uri);
         case "textDocument/completion": {
             const text = workspace.text(params.textDocument.uri);
             if (!mayCompleteAddress(text, offsetAt(text ?? "", params.position))) return [];
