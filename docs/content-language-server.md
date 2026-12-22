@@ -15,7 +15,9 @@ heroiclands-content-language-server --print-index-path
 heroiclands-content-language-server --rebuild-index
 ```
 
-The first prints the private JSONL path. The second is manual recovery when a file operation did not trigger a rebuild; it prints the path on success and exits nonzero on failure. Restarting the server also rebuilds from saved source. A failed rebuild leaves the complete prior snapshot in place. If there is no valid prior snapshot, navigation reports that no index is available.
+Without an argument the executable runs the language server on stdio. It also accepts `--stdio`, which LSP clients such as vscode-languageclient pass by convention; the flag changes nothing, and the server speaks only stdio. It does not accept `--node-ipc` or `--socket`. `--stdio` combined with another flag, and any unknown argument, print the usage line and exit with code 2.
+
+The first command above prints the private JSONL path. The second is manual recovery when a file operation did not trigger a rebuild; it prints the path on success and exits nonzero on failure. Restarting the server also rebuilds from saved source. A failed rebuild leaves the complete prior snapshot in place. If there is no valid prior snapshot, navigation reports that no index is available.
 
 | LSP request                       | Behavior                                                                                                                                                       |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
