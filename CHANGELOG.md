@@ -1,5 +1,13 @@
 # @heroiclands/content-language-server
 
+## 0.2.6
+
+### Patch Changes
+
+**Editor features**
+
+- Editors that start the server with `--stdio`, as vscode-languageclient does, now get a running server instead of a usage error.
+
 ## 0.2.5
 
 ### Patch Changes
