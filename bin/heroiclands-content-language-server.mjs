@@ -28,6 +28,7 @@ if (mode === "print-index-path") {
         onStatus: (status) => {
             if (status) console.error(status);
         },
+        onLog: (message) => console.error(message),
     });
     if (!workspace.rebuild()) process.exitCode = 1;
     else console.log(workspace.indexFile);

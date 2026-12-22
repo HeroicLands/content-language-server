@@ -148,10 +148,20 @@ function readPair(indexFile, manifestFile, contentPackage) {
         throw new Error(`Incompatible editor index at ${indexFile}`);
     const text = fs.readFileSync(indexFile, "utf8");
     if (checksum(text) !== manifest.sha256) throw new Error(`Corrupt editor index at ${indexFile}`);
-    return readIndexRecords(text, indexFile, contentPackage);
+    return {
+        records: readIndexRecords(text, indexFile, contentPackage),
+        findings: Array.isArray(manifest.findings) ? manifest.findings : [],
+    };
 }
 
-/** Read only a complete snapshot produced by this generator and package. */
+/**
+ * Read only a complete snapshot produced by this generator and package.
+ *
+ * @param {string} directory - The project's cache directory.
+ * @param {string} contentPackage - The package the index describes.
+ * @returns {{records: object[], findings: object[]}} The records, and the
+ *   findings outside the notes that the rebuild reported without failing.
+ */
 export function readLanguageIndex(directory, contentPackage) {
     const indexFile = path.join(directory, "metadata.jsonl");
     const manifestFile = path.join(directory, "metadata.json");
@@ -166,7 +176,77 @@ export function readLanguageIndex(directory, contentPackage) {
     }
 }
 
-/** Rebuild from saved inputs, publishing complete files while holding the project lock. */
+/** Whether FILE, relative to BASE when not absolute, lies inside DIRECTORY. */
+function inside(directory, file, base) {
+    if (typeof file !== "string" || !directory) return false;
+    const relative = path.relative(path.resolve(directory), path.resolve(base, file));
+    return (
+        relative !== "" &&
+        !path.isAbsolute(relative) &&
+        relative !== ".." &&
+        !relative.startsWith(".." + path.sep)
+    );
+}
+
+/**
+ * Derive the editor's records from saved notes and assets.
+ *
+ * The editor index needs names, Addresses, links and anchors, not pictures or
+ * glyphs. It reads no artwork archive and no pinned fonts zip, so it needs no
+ * `package-build deps fetch`. An image recipe whose master is in an archive
+ * therefore gets no record, and its finding is returned instead.
+ *
+ * @param {object} config - The resolved project configuration.
+ * @returns {{records: object[], findings: object[]}} The records, and every
+ *   finding about a file outside the content tree.
+ * @throws {Error} The formatted findings, when a note in the content tree has
+ *   an error.
+ */
+function editorIndexRecords(config) {
+    const problems = [];
+    const records = indexRecordsFor({
+        config: { ...config, fonts: null },
+        problems,
+        ...(config.art?.archives?.length ?
+            { masterRecords: [], identifiedMasters: new Map() }
+        :   {}),
+    });
+    const notes = problems.filter(
+        (finding) =>
+            finding.severity !== "warning" &&
+            inside(config.paths.content, finding.file, config.rootDir ?? process.cwd()),
+    );
+    if (notes.length) throw new Error(notes.map(formatDiagnostic).join("\n"));
+    const reported = new Set();
+    return {
+        records,
+        findings: problems
+            .filter((finding) => {
+                const line = formatDiagnostic(finding);
+                if (reported.has(line)) return false;
+                reported.add(line);
+                return true;
+            })
+            .map(({ file, line, column, severity, rule, message, address }) => ({
+                file,
+                line,
+                column,
+                severity,
+                rule,
+                message,
+                address: typeof address === "string" ? address : undefined,
+            })),
+    };
+}
+
+/**
+ * Rebuild from saved inputs, publishing complete files while holding the project lock.
+ *
+ * @param {object} config - The resolved project configuration.
+ * @param {string} directory - The project's cache directory.
+ * @returns {{records: object[], findings: object[]}} The published records, and
+ *   the findings outside the notes, which the manifest also keeps.
+ */
 export function rebuildLanguageIndex(config, directory) {
     return withProjectLock(directory, () => {
         let existing;
@@ -182,7 +262,7 @@ export function rebuildLanguageIndex(config, directory) {
             throw new Error(
                 `Editor index uses newer generator ${existing.generatorVersion}; upgrade this language server`,
             );
-        const records = indexRecordsFor({ config });
+        const { records, findings } = editorIndexRecords(config);
         if (records.length === 0)
             throw new Error(`${config.paths.content} yielded no index records`);
         const text = serializeContentIndex(records);
@@ -190,6 +270,7 @@ export function rebuildLanguageIndex(config, directory) {
             package: config.contentPackage,
             generatorVersion,
             sha256: checksum(text),
+            ...(findings.length ? { findings } : {}),
         });
         const suffix = `${process.pid}-${crypto.randomUUID()}`;
         const indexTemp = path.join(directory, `metadata.jsonl.${suffix}.tmp`);
@@ -216,10 +297,13 @@ export function rebuildLanguageIndex(config, directory) {
             fs.rmSync(indexTemp, { force: true });
             fs.rmSync(manifestTemp, { force: true });
         }
-        return readIndexRecords(
-            text,
-            path.join(directory, "metadata.jsonl"),
-            config.contentPackage,
-        );
+        return {
+            records: readIndexRecords(
+                text,
+                path.join(directory, "metadata.jsonl"),
+                config.contentPackage,
+            ),
+            findings,
+        };
     });
 }

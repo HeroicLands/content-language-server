@@ -1539,3 +1539,141 @@ describe("wikilink labels with spaces", () => {
         expect(workspace.definition(source, { line: 7, character: 46 })).toBeNull();
     });
 });
+
+describe("an editor index without artwork", () => {
+    const MASTER = "assets/masters/non-ai/paintings-missing.png#sha256:" + "0".repeat(64);
+
+    /** Declare an artwork archive and a composed recipe whose master only that archive holds. */
+    function recipeWithoutMaster(): void {
+        const recipes = path.join(root, "assets/image-recipes");
+        fs.mkdirSync(recipes, { recursive: true });
+        fs.writeFileSync(
+            path.join(recipes, "harbour.yaml"),
+            "# Rights: CC-BY-SA-4.0.\n" +
+                "kind: composed\n" +
+                "address: test-none-image-harbour\n" +
+                "format: webp\n" +
+                "size: { width: 400, height: 300 }\n" +
+                `master: ${MASTER}\n`,
+        );
+        Object.assign(workspace.config, {
+            images: { recipes },
+            art: {
+                archives: [
+                    {
+                        url: "https://example.invalid/art-originals.zip",
+                        sha256: "1".repeat(64),
+                    },
+                ],
+            },
+        });
+    }
+
+    it("builds from the notes and reports the recipe without failing", () => {
+        recipeWithoutMaster();
+        savedLore("Alpha.md", "alpha", "Alpha");
+        const source = note(
+            "Source.md",
+            "[[lore-alpha|Alpha]] [[lore-missing|Lost]] ![[image-harbour|Harbour]]\n",
+        );
+        const status: { message: string; type: number }[] = [];
+        const log: string[] = [];
+        workspace.onStatus = (message: string | null, type = 1) => {
+            if (message) status.push({ message, type });
+        };
+        workspace.onLog = (message: string) => log.push(message);
+        expect(workspace.rebuild()).toBe(true);
+        expect(workspace.symbols("Alpha")).toHaveLength(1);
+        expect(log).toEqual([
+            expect.stringContaining("harbour.yaml: error: test-none-image-harbour"),
+        ]);
+        expect(status).toEqual([
+            {
+                type: 2,
+                message: expect.stringContaining(
+                    "Editor index built with 1 finding outside the notes",
+                ),
+            },
+        ]);
+        const found = workspace.diagnostics(source);
+        expect(found.map((item) => [item.severity, item.range.start.character])).toEqual([
+            [1, 23],
+            [2, 46],
+        ]);
+        expect(found[0].message).toContain("lore-missing");
+        expect(found[1].message).toContain(
+            "the editor index has no record for it: test-none-image-harbour:",
+        );
+        expect(workspace.rebuild()).toBe(true);
+        expect(status).toHaveLength(1);
+    });
+
+    it("keeps the recipe findings with a cached snapshot", () => {
+        recipeWithoutMaster();
+        savedLore("Alpha.md", "alpha", "Alpha");
+        expect(workspace.rebuild()).toBe(true);
+        const reader = new ContentWorkspace(workspace.config, {
+            cacheBase: path.join(root, "cache"),
+        });
+        reader.start(true);
+        const source = note("Source.md", "![[image-harbour|Harbour]]\n");
+        expect(reader.diagnostics(source)[0].severity).toBe(2);
+        reader.close();
+    });
+
+    it("names the rebuild error in each unavailable-index finding and checks foreign links", () => {
+        const foreign = foreignProject();
+        respond(workspace, {
+            method: "initialize",
+            params: { initializationOptions: { foreignRoots: [foreign.directory] } },
+        });
+        indexFor(workspace.foreignWorkspace(foreign.directory), [
+            { ...alpha, package: "other", address: { canonical: "other-note-lore-beta" } },
+        ]);
+        workspace.config.relationships = { requires: [{ id: "other" }] } as any;
+        const source = note(
+            "Source.md",
+            "[[lore-alpha|Local]] [[other-note-lore-beta|Found]] [[other-note-lore-gone|Gone]]\n",
+        );
+        const found = workspace.diagnostics(source);
+        expect(found).toHaveLength(2);
+        expect(found[0].severity).toBe(2);
+        expect(found[0].message).toBe(
+            `Content index for test is unavailable; lore-alpha cannot be checked: ` +
+                `${workspace.config.paths.content} yielded no index records`,
+        );
+        expect(found[1].severity).toBe(1);
+        expect(found[1].message).toContain("other-note-lore-gone");
+    });
+
+    it("says no foreign root provides a declared package that is not configured", () => {
+        savedLore("Alpha.md", "alpha", "Alpha");
+        workspace.config.relationships = { requires: [{ id: "other" }] } as any;
+        respond(workspace, { method: "initialize" });
+        const source = note("Source.md", "[[other-note-lore-beta|Foreign]]\n");
+        expect(workspace.diagnostics(source)[0].message).toContain(
+            "no foreign root in the editor settings provides other",
+        );
+    });
+
+    it("recomputes open diagnostics after a rebuild succeeds", () => {
+        vi.useFakeTimers();
+        const published: any[][] = [];
+        workspace.onDiagnostics = (_uri: string, diagnostics: any[]) => published.push(diagnostics);
+        respond(workspace, { method: "initialize" });
+        const source = note("Source.md", "[[lore-alpha|Alpha]]\n");
+        respond(workspace, {
+            method: "textDocument/didOpen",
+            params: { textDocument: { uri: source, text: "[[lore-alpha|Alpha]]\n" } },
+        });
+        vi.advanceTimersByTime(300);
+        expect(published.at(-1)?.[0].message).toContain("unavailable");
+        const target = savedLore("Alpha.md", "alpha", "Alpha");
+        respond(workspace, {
+            method: "textDocument/didSave",
+            params: { textDocument: { uri: target } },
+        });
+        vi.advanceTimersByTime(600);
+        expect(published.at(-1)).toEqual([]);
+    });
+});

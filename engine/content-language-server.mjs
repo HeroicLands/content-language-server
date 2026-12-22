@@ -23,6 +23,7 @@ import { noteFile } from "@heroiclands/package-build/engine/index-records";
 import { asciiName } from "@heroiclands/package-build/engine/content-index";
 import { nameFormsOf } from "@heroiclands/package-build/engine/name-forms";
 import { NOTE_VOCABULARY } from "@heroiclands/package-build/engine/note-vocabulary";
+import { formatDiagnostic } from "@heroiclands/package-build/engine/diagnostics";
 import {
     languageIndexDirectory,
     readLanguageIndex,
@@ -166,6 +167,7 @@ export class ContentWorkspace {
         {
             cacheBase,
             onStatus = () => {},
+            onLog = () => {},
             onDiagnostics = () => {},
             onIndexChanged,
             loadProjectConfig = loadForeignConfig,
@@ -181,14 +183,18 @@ export class ContentWorkspace {
         this.started = false;
         this.rebuildTimer = null;
         this.onStatus = onStatus;
+        this.onLog = onLog;
         this.onDiagnostics = onDiagnostics;
+        this.indexError = null;
+        this.unindexed = new Map();
+        this.reportedFindings = "";
         this.onIndexChanged = onIndexChanged ?? (() => this.publishOpenDiagnostics());
         this.diagnosticTimers = new Map();
         this.records = [];
         this.byAddress = new Map();
         this.byFile = new Map();
         this.searchKeys = new Map();
-        this.types = new Set(Object.keys(NOTE_VOCABULARY));
+        this.types = new Set([...Object.keys(NOTE_VOCABULARY), ...ASSET_TYPE_NAMES]);
         this.documents = new Map();
         this.foreignRoots = [];
         this.foreign = new Map();
@@ -219,9 +225,10 @@ export class ContentWorkspace {
         const config = this.loadProjectConfig(root);
         const project = new ContentWorkspace(config, {
             cacheBase: this.cacheBase,
-            onStatus: (message) => {
-                if (message) this.onStatus(config.contentPackage + ": " + message);
+            onStatus: (message, type) => {
+                if (message) this.onStatus(config.contentPackage + ": " + message, type);
             },
+            onLog: (message, type) => this.onLog(config.contentPackage + ": " + message, type),
             loadProjectConfig: this.loadProjectConfig,
             onIndexChanged: () => this.publishOpenDiagnostics(),
         });
@@ -237,22 +244,28 @@ export class ContentWorkspace {
             selectedPackage && this.config.contentPackage.toLowerCase() !== selectedPackage ?
                 []
             :   [this];
-        if (includeForeign)
-            for (const root of this.foreignRoots) {
-                try {
-                    const project = this.foreignWorkspace(root);
-                    if (
-                        selectedPackage &&
-                        project.config.contentPackage.toLowerCase() !== selectedPackage
-                    )
-                        continue;
-                    project.start(true);
-                    project.requireIndex();
-                    projects.push(project);
-                } catch (error) {
-                    this.onStatus("Foreign content project " + root + ": " + error.message);
-                }
+        if (includeForeign) projects.push(...this.foreignIndexes(selectedPackage));
+        return projects;
+    }
+
+    /** Return the configured foreign projects whose indexes are usable. */
+    foreignIndexes(selectedPackage = null) {
+        const projects = [];
+        for (const root of this.foreignRoots) {
+            try {
+                const project = this.foreignWorkspace(root);
+                if (
+                    selectedPackage &&
+                    project.config.contentPackage.toLowerCase() !== selectedPackage
+                )
+                    continue;
+                project.start(true);
+                project.requireIndex();
+                projects.push(project);
+            } catch (error) {
+                this.onStatus("Foreign content project " + root + ": " + error.message);
             }
+        }
         return projects;
     }
 
@@ -328,18 +341,25 @@ export class ContentWorkspace {
         }
         const state = `${stat.mtimeMs}:${stat.size}`;
         if (state === this.indexState) return true;
-        const records = readLanguageIndex(this.cacheDirectory, this.config.contentPackage);
-        this.loadRecords(records);
+        const { records, findings } = readLanguageIndex(
+            this.cacheDirectory,
+            this.config.contentPackage,
+        );
+        this.loadRecords(records, findings);
         this.indexState = state;
         this.onIndexChanged();
         return true;
     }
 
-    loadRecords(records) {
+    loadRecords(records, findings = []) {
+        const unindexed = new Map();
+        for (const finding of findings)
+            if (typeof finding.address === "string")
+                unindexed.set(finding.address.toLowerCase(), finding);
         const byAddress = new Map();
         const byFile = new Map();
         const searchKeys = new Map();
-        const types = new Set(Object.keys(NOTE_VOCABULARY));
+        const types = new Set([...Object.keys(NOTE_VOCABULARY), ...ASSET_TYPE_NAMES]);
         for (const record of records) {
             if (record.type) types.add(record.type);
             if (record.address?.canonical)
@@ -364,6 +384,7 @@ export class ContentWorkspace {
             ]);
         }
         this.records = records;
+        this.unindexed = unindexed;
         this.byAddress = byAddress;
         this.byFile = byFile;
         this.searchKeys = searchKeys;
@@ -372,14 +393,17 @@ export class ContentWorkspace {
 
     rebuild() {
         try {
-            const records = rebuildLanguageIndex(this.config, this.cacheDirectory);
-            this.loadRecords(records);
+            const { records, findings } = rebuildLanguageIndex(this.config, this.cacheDirectory);
+            this.loadRecords(records, findings);
             const stat = fs.statSync(path.join(this.cacheDirectory, "metadata.json"));
             this.indexState = `${stat.mtimeMs}:${stat.size}`;
+            this.indexError = null;
             this.onStatus(null);
+            this.reportFindings(findings);
             this.onIndexChanged();
             return true;
         } catch (error) {
+            this.indexError = error.message;
             let stale = this.records.length > 0;
             if (!stale) {
                 try {
@@ -393,6 +417,31 @@ export class ContentWorkspace {
             );
             return false;
         }
+    }
+
+    /**
+     * Log each finding a successful rebuild kept outside the notes, and warn
+     * once, whenever that set of findings changes.
+     */
+    reportFindings(findings) {
+        const lines = findings.map(formatDiagnostic);
+        const reported = lines.join("\n");
+        if (reported === this.reportedFindings) return;
+        this.reportedFindings = reported;
+        if (!lines.length) return;
+        for (const line of lines) this.onLog(line, 2);
+        this.onStatus(
+            `Editor index built with ${lines.length} ${lines.length === 1 ? "finding" : "findings"} outside the notes; ` +
+                `links to the records they name are not checked. First: ${lines[0]}`,
+            2,
+        );
+    }
+
+    /** Why this project's index is unavailable, as one line. */
+    unavailableReason() {
+        if (!this.indexError) return `no editor index at ${this.indexFile}`;
+        const [first, ...rest] = this.indexError.split("\n");
+        return rest.length ? `${first} (and ${rest.length} more)` : first;
     }
 
     start(acceptCompleteCache = false) {
@@ -433,7 +482,11 @@ export class ContentWorkspace {
             );
         }
         if (this.records.length === 0)
-            throw new Error(`No editor index at ${this.indexFile}; save a note to retry`);
+            throw new Error(
+                `No editor index at ${this.indexFile}` +
+                    (this.indexError ? ` (${this.unavailableReason()})` : "") +
+                    "; save a note to retry",
+            );
     }
 
     fileFor(record) {
@@ -808,14 +861,14 @@ export class ContentWorkspace {
     diagnostics(uri) {
         const text = this.text(uri);
         if (text == null) return [];
-        let projects;
         let localIndexAvailable = true;
         try {
-            projects = this.indexedWorkspaces(true);
+            this.requireIndex();
         } catch {
-            projects = [this];
             localIndexAvailable = false;
         }
+        // A missing local index leaves the configured foreign indexes in use.
+        const projects = [this, ...this.foreignIndexes()];
         const source = this.sourceWorkspace(uri, projects);
         const declarations = ["systems", "requires", "recommends"]
             .flatMap((key) => source.config.relationships?.[key] ?? [])
@@ -859,7 +912,10 @@ export class ContentWorkspace {
                 else if (dependency?.contentIndex === false) reason = "no-content-index";
                 else if (!available.has(targetPackage)) {
                     severity = 2;
-                    message = `Content index for ${targetPackage} is unavailable; ${target} cannot be checked`;
+                    message = `Content index for ${targetPackage} is unavailable; ${target} cannot be checked: ${this.unavailableReasonFor(targetPackage)}`;
+                } else if (!record && this.unindexedFinding(tuple, projects)) {
+                    severity = 2;
+                    message = `Address ${target} cannot be checked; the editor index has no record for it: ${this.unindexedFinding(tuple, projects).message}`;
                 } else if (!record) reason = "unresolved";
                 else if (kind === "embed" && !ASSET_TYPE_NAMES.has(record.type))
                     reason = "not-an-asset";
@@ -904,6 +960,28 @@ export class ContentWorkspace {
                 a.range.start.line - b.range.start.line ||
                 a.range.start.character - b.range.start.character,
         );
+    }
+
+    /** Why the index of PACKAGE is not among the indexes a check can use. */
+    unavailableReasonFor(contentPackage) {
+        if (contentPackage === this.config.contentPackage) return this.unavailableReason();
+        const project = [...this.foreign.values()].find(
+            (entry) => entry.config.contentPackage === contentPackage,
+        );
+        if (project) return project.unavailableReason();
+        return `no foreign root in the editor settings provides ${contentPackage}`;
+    }
+
+    /** The rebuild finding that kept TUPLE's record out of its package's index, or null. */
+    unindexedFinding(tuple, projects) {
+        if (!tuple) return null;
+        const canonical = renderAddress(tuple).toLowerCase();
+        for (const project of projects)
+            if (project.config.contentPackage === tuple.package) {
+                const finding = project.unindexed.get(canonical);
+                if (finding) return finding;
+            }
+        return null;
     }
 
     scheduleDiagnostics(uri) {
@@ -1186,14 +1264,16 @@ export function runLanguageServer(
         output.write(`Content-Length: ${body.length}\r\n\r\n`);
         output.write(body);
     };
-    workspace.onStatus = (status) => {
+    workspace.onStatus = (status, type = 1) => {
         if (status)
             send({
                 jsonrpc: "2.0",
                 method: "window/showMessage",
-                params: { type: 1, message: status },
+                params: { type, message: status },
             });
     };
+    workspace.onLog = (message, type = 3) =>
+        send({ jsonrpc: "2.0", method: "window/logMessage", params: { type, message } });
     workspace.onDiagnostics = (uri, diagnostics) =>
         send({
             jsonrpc: "2.0",
