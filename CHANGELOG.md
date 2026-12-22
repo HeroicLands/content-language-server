@@ -1,5 +1,13 @@
 # @heroiclands/content-language-server
 
+## 0.2.7
+
+### Patch Changes
+
+**Editor features**
+
+- Authors who place the cursor on the label of a wikilink, such as `the Mahanodi`, now go to the note and find its references.
+
 ## 0.2.6
 
 ### Patch Changes
