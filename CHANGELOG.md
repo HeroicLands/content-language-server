@@ -1,5 +1,13 @@
 # @heroiclands/content-language-server
 
+## 0.2.9
+
+### Patch Changes
+
+**Editor features**
+
+- Authors in VS Code now see every resolved wikilink, embed and frontmatter Address underlined as a link, whether or not its label contains a space.
+
 ## 0.2.8
 
 ### Patch Changes
