@@ -1585,6 +1585,7 @@ describe("an editor index without artwork", () => {
         expect(workspace.rebuild()).toBe(true);
         expect(workspace.symbols("Alpha")).toHaveLength(1);
         expect(log).toEqual([
+            expect.stringContaining("1 image recipe names a master that no project file holds"),
             expect.stringContaining("harbour.yaml: error: test-none-image-harbour"),
         ]);
         expect(status).toEqual([
@@ -1606,7 +1607,40 @@ describe("an editor index without artwork", () => {
         );
         expect(workspace.rebuild()).toBe(true);
         expect(status).toHaveLength(1);
+        expect(log).toHaveLength(2);
     });
+
+    it("logs a missing master singly when no archive is configured", () => {
+        recipeWithoutMaster();
+        delete (workspace.config as { art?: unknown }).art;
+        savedLore("Alpha.md", "alpha", "Alpha");
+        const log: string[] = [];
+        workspace.onLog = (message: string) => log.push(message);
+        expect(workspace.rebuild()).toBe(true);
+        expect(log.some((line) => line.includes("no project file holds"))).toBe(false);
+        expect(log.some((line) => line.includes("harbour.yaml"))).toBe(true);
+    });
+
+    it("rebuilds in the background and coalesces requests made meanwhile", async () => {
+        savedLore("Alpha.md", "alpha", "Alpha");
+        const background = new ContentWorkspace(workspace.config, {
+            cacheBase: path.join(root, "cache"),
+            background: true,
+        });
+        let changed = 0;
+        background.onIndexChanged = () => {
+            changed++;
+        };
+        background.start();
+        expect(background.records).toHaveLength(0);
+        background.requestRebuild();
+        background.requestRebuild();
+        await vi.waitFor(() => expect(background.rebuildWorker).toBeNull(), { timeout: 60000 });
+        expect(changed).toBeGreaterThan(0);
+        expect(background.rebuildQueued).toBe(false);
+        expect(background.records.length).toBeGreaterThan(0);
+        background.close();
+    }, 70000);
 
     it("keeps the recipe findings with a cached snapshot", () => {
         recipeWithoutMaster();

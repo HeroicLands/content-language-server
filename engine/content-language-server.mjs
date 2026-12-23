@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import YAML from "yaml";
 import { parseAddress, renderAddress } from "@heroiclands/package-build/engine/address";
 import { addressPositions } from "@heroiclands/package-build/engine/note-addresses";
@@ -35,6 +36,10 @@ import { ASSET_TYPE_NAMES } from "@heroiclands/package-build/engine/asset-types"
 
 const EMPTY_RANGE = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
 const require = createRequire(import.meta.url);
+const REBUILD_WORKER = new URL("./content-language-index-worker.mjs", import.meta.url);
+
+/** The rule of a finding for an image recipe whose master lies in an art archive. */
+const ARCHIVED_MASTER_RULE = "image-recipe.master-path-unknown";
 
 /** Load an explicitly selected project's configuration with this server's toolchain. */
 function loadForeignConfig(root) {
@@ -171,6 +176,7 @@ export class ContentWorkspace {
             onDiagnostics = () => {},
             onIndexChanged,
             loadProjectConfig = loadForeignConfig,
+            background = false,
         } = {},
     ) {
         this.config = config;
@@ -182,6 +188,9 @@ export class ContentWorkspace {
         this.indexState = "";
         this.started = false;
         this.rebuildTimer = null;
+        this.background = background;
+        this.rebuildWorker = null;
+        this.rebuildQueued = false;
         this.onStatus = onStatus;
         this.onLog = onLog;
         this.onDiagnostics = onDiagnostics;
@@ -391,9 +400,18 @@ export class ContentWorkspace {
         this.types = types;
     }
 
+    /** Rebuild the editor index now, returning whether it succeeded. */
     rebuild() {
+        return this.finishRebuild(() => rebuildLanguageIndex(this.config, this.cacheDirectory));
+    }
+
+    /**
+     * Take the result of a rebuild, or keep the last snapshot and say why the
+     * rebuild failed. COMPUTE returns the rebuilt records and findings, or throws.
+     */
+    finishRebuild(compute) {
         try {
-            const { records, findings } = rebuildLanguageIndex(this.config, this.cacheDirectory);
+            const { records, findings } = compute();
             this.loadRecords(records, findings);
             const stat = fs.statSync(path.join(this.cacheDirectory, "metadata.json"));
             this.indexState = `${stat.mtimeMs}:${stat.size}`;
@@ -420,8 +438,60 @@ export class ContentWorkspace {
     }
 
     /**
-     * Log each finding a successful rebuild kept outside the notes, and warn
-     * once, whenever that set of findings changes.
+     * Rebuild the editor index, in a worker thread when this workspace runs in
+     * the background, so requests keep using the last snapshot meanwhile. A
+     * request that arrives during a rebuild queues one more rebuild.
+     */
+    requestRebuild() {
+        if (!this.background) {
+            this.rebuild();
+            return;
+        }
+        if (this.rebuildWorker) {
+            this.rebuildQueued = true;
+            return;
+        }
+        const started = Date.now();
+        let worker;
+        try {
+            worker = new Worker(REBUILD_WORKER, {
+                workerData: { config: this.config, directory: this.cacheDirectory },
+            });
+        } catch {
+            // A configuration that cannot cross threads is rebuilt in place.
+            this.rebuild();
+            return;
+        }
+        worker.unref();
+        this.rebuildWorker = worker;
+        let settled = false;
+        const settle = (outcome) => {
+            if (settled) return;
+            settled = true;
+            this.rebuildWorker = null;
+            const done = this.finishRebuild(() => {
+                if (outcome.error != null) throw new Error(outcome.error);
+                return outcome;
+            });
+            if (done) this.onLog(`Editor index rebuilt in ${Date.now() - started} ms`, 4);
+            if (this.rebuildQueued) {
+                this.rebuildQueued = false;
+                this.requestRebuild();
+            }
+        };
+        worker.once("message", settle);
+        worker.once("error", (error) => settle({ error: error.message }));
+        worker.once("exit", (code) =>
+            settle({ error: `the index worker exited with code ${code}` }),
+        );
+    }
+
+    /**
+     * Log the findings a successful rebuild kept outside the notes, and warn
+     * once, whenever that set of findings changes. Image recipes whose masters
+     * may lie in the art archives, which the editor index does not read, share one
+     * summary line, and the full list goes to the debug log. Without a configured
+     * archive the findings are logged singly, since no archive can hold them.
      */
     reportFindings(findings) {
         const lines = findings.map(formatDiagnostic);
@@ -429,7 +499,22 @@ export class ContentWorkspace {
         if (reported === this.reportedFindings) return;
         this.reportedFindings = reported;
         if (!lines.length) return;
-        for (const line of lines) this.onLog(line, 2);
+        const archiveConfigured = (this.config.art?.archives?.length ?? 0) > 0;
+        const isArchived = (index) =>
+            archiveConfigured && findings[index].rule === ARCHIVED_MASTER_RULE;
+        const archived = lines.filter((_, index) => isArchived(index));
+        const others = lines.filter((_, index) => !isArchived(index));
+        for (const line of others) this.onLog(line, 2);
+        if (archived.length) {
+            this.onLog(
+                `${archived.length} image ${archived.length === 1 ? "recipe names a master" : "recipes name masters"} ` +
+                    `that no project file holds. The master may be in the art archives, which the editor index does not read, ` +
+                    `or the path may be wrong: the build checks it, and a typo in the path is not caught here. ` +
+                    `First: ${archived.slice(0, 3).join(" | ")}`,
+                2,
+            );
+            this.onLog(archived.join("\n"), 4);
+        }
         this.onStatus(
             `Editor index built with ${lines.length} ${lines.length === 1 ? "finding" : "findings"} outside the notes; ` +
                 `links to the records they name are not checked. First: ${lines[0]}`,
@@ -447,20 +532,20 @@ export class ContentWorkspace {
     start(acceptCompleteCache = false) {
         if (this.started) return;
         this.started = true;
-        if (acceptCompleteCache)
+        if (acceptCompleteCache || this.background)
             try {
-                if (this.refresh()) return;
+                if (this.refresh() && acceptCompleteCache) return;
             } catch {
                 // A corrupt or incompatible snapshot is rebuilt from saved notes.
             }
-        this.rebuild();
+        this.requestRebuild();
     }
 
     scheduleRebuild() {
         if (this.rebuildTimer) clearTimeout(this.rebuildTimer);
         this.rebuildTimer = setTimeout(() => {
             this.rebuildTimer = null;
-            this.rebuild();
+            this.requestRebuild();
         }, 300);
     }
 
@@ -485,7 +570,9 @@ export class ContentWorkspace {
             throw new Error(
                 `No editor index at ${this.indexFile}` +
                     (this.indexError ? ` (${this.unavailableReason()})` : "") +
-                    "; save a note to retry",
+                    (this.rebuildWorker ?
+                        "; the editor index is still being built"
+                    :   "; save a note to retry"),
             );
     }
 
@@ -1321,7 +1408,7 @@ export function respond(workspace, message) {
 export function runLanguageServer(
     input = process.stdin,
     output = process.stdout,
-    workspace = new ContentWorkspace(),
+    workspace = new ContentWorkspace(undefined, { background: true }),
 ) {
     let pending = Buffer.alloc(0);
     const send = (message) => {
