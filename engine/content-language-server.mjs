@@ -21,7 +21,7 @@ import {
     loadPackConfig,
 } from "@heroiclands/package-build/engine/pack-config";
 import { noteFile } from "@heroiclands/package-build/engine/index-records";
-import { asciiName } from "@heroiclands/package-build/engine/content-index";
+import { asciiName, noteAddress } from "@heroiclands/package-build/engine/content-index";
 import { nameFormsOf } from "@heroiclands/package-build/engine/name-forms";
 import { NOTE_VOCABULARY } from "@heroiclands/package-build/engine/note-vocabulary";
 import { formatDiagnostic } from "@heroiclands/package-build/engine/diagnostics";
@@ -299,7 +299,7 @@ export class ContentWorkspace {
     }
 
     /** Locate the workspace that owns an open source document. */
-    sourceWorkspace(uri, projects) {
+    sourceWorkspace(uri, projects, fallback = this) {
         const file = fileURLToPath(uri);
         return (
             projects.find((project) => {
@@ -310,7 +310,7 @@ export class ContentWorkspace {
                     relative !== ".." &&
                     !relative.startsWith(".." + path.sep)
                 );
-            }) ?? this
+            }) ?? fallback
         );
     }
 
@@ -1217,6 +1217,63 @@ export class ContentWorkspace {
         return links;
     }
 
+    /** Look up the open note by its own project's canonical Address, even after a rename. */
+    indexedTitle(uri, type, shortcode) {
+        if (!uri.startsWith("file:")) return undefined;
+        const owner =
+            this.sourceWorkspace(uri, [this], null) ??
+            this.sourceWorkspace(uri, this.foreignIndexes(), null);
+        if (!owner) return undefined;
+        const address = noteAddress({ type, shortcode }, owner.config.contentPackage);
+        if (!address) return undefined;
+        try {
+            owner.requireIndex();
+        } catch {
+            // The first snapshot may still be building.
+            return undefined;
+        }
+        return owner.byAddress.get(address.canonical)?.name?.full;
+    }
+
+    /** The note's single outline entry. Only the index derives a title from language forms. */
+    documentSymbols(uri) {
+        const text = this.text(uri);
+        const header = /^(---\r?\n)([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text ?? "");
+        if (!header) return [];
+        const document = YAML.parseDocument(header[2]);
+        if (document.errors.length || !YAML.isMap(document.contents)) return [];
+        const type = document.get("type");
+        const shortcode = document.get("shortcode", true);
+        if (
+            typeof type !== "string" ||
+            !type.trim() ||
+            !YAML.isScalar(shortcode) ||
+            typeof shortcode.value !== "string" ||
+            !shortcode.value.trim() ||
+            !shortcode.range
+        )
+            return [];
+        const full = document.getIn(["name", "full"], true);
+        const written = YAML.isScalar(full) && typeof full.value === "string" && full.value.trim();
+        const name =
+            written ?
+                full.value
+            :   (this.indexedTitle(uri, type, shortcode.value) ?? shortcode.value);
+        const [from, to] = written ? full.range : shortcode.range;
+        const start = header[1].length;
+        return [
+            {
+                name,
+                kind: 1,
+                range: { start: { line: 0, character: 0 }, end: positionAt(text, text.length) },
+                selectionRange: {
+                    start: positionAt(text, start + from),
+                    end: positionAt(text, start + to),
+                },
+            },
+        ];
+    }
+
     symbols(query) {
         const filter = symbolQuery(query);
         if (!filter) return [];
@@ -1329,6 +1386,7 @@ export function respond(workspace, message) {
                     completionProvider: { triggerCharacters: ["[", "#", "-"] },
                     referencesProvider: true,
                     workspaceSymbolProvider: true,
+                    documentSymbolProvider: true,
                     workspace: {
                         fileOperations: {
                             didCreate: [{ scheme: "file", pattern: { glob: "**/*.md" } }],
@@ -1397,6 +1455,8 @@ export function respond(workspace, message) {
         }
         case "textDocument/references":
             return workspace.references(params.textDocument.uri, params.position);
+        case "textDocument/documentSymbol":
+            return workspace.documentSymbols(params.textDocument.uri);
         case "workspace/symbol":
             return workspace.symbols(params.query ?? "");
         default:

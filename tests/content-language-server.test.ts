@@ -454,6 +454,143 @@ describe("content language server", () => {
         expect(items.every((item) => item.textEdit.range.start.character === 6)).toBe(true);
     });
 
+    it("completes an indexed title derived from a language and both forms of alias", () => {
+        const uri = note(
+            "Harbor.md",
+            "---\ntype: lore\nshortcode: harbor\nname:\n  fr: {full: Port du Nord, aliases: [Port Bleu]}\n  en: {aliases: [North Harbor]}\n---\nBody.\n",
+        );
+        const result = respond(workspace, { method: "initialize" });
+        expect(result?.capabilities.documentSymbolProvider).toBe(true);
+        const address = "test-note-lore-harbor";
+        expect(workspace.byAddress.get(address)).toMatchObject({
+            nameFullDerived: true,
+            name: { full: "Port du Nord" },
+        });
+        expect(
+            respond(workspace, {
+                method: "textDocument/documentSymbol",
+                params: { textDocument: { uri } },
+            }),
+        ).toMatchObject([{ name: "Port du Nord" }]);
+        const source = pathToFileURL(path.join(root, "assets/content/Source.md")).href;
+        for (const [query, display, exact] of [
+            ["harb", "Port du Nord", false],
+            ["Port du Nord", "Port du Nord", true],
+            ["Port Bleu", "Port Bleu", true],
+            ["North Harbor", "North Harbor", true],
+        ] as const) {
+            respond(workspace, {
+                method: "textDocument/didChange",
+                params: { textDocument: { uri: source }, contentChanges: [{ text: `[[${query}` }] },
+            });
+            const items = respond(workspace, {
+                method: "textDocument/completion",
+                params: {
+                    textDocument: { uri: source },
+                    position: { line: 0, character: query.length + 2 },
+                },
+            });
+            expect(items).toMatchObject([
+                {
+                    label: "Port du Nord — test-note-lore-harbor",
+                    data: { address, display, exact },
+                    textEdit: { newText: "lore-harbor" },
+                },
+            ]);
+            expect(workspace.symbols(`name:${query}`)).toMatchObject([
+                { name: "Port du Nord", location: { uri } },
+            ]);
+        }
+    });
+
+    it("uses the open note's exact Address for its outline and never guesses from its forms", () => {
+        const uri = savedLore("Alpha.md", "alpha", "First");
+        index([
+            { ...alpha, nameFullDerived: true },
+            {
+                ...alpha,
+                name: { full: "Wrong system" },
+                address: { canonical: "test-none-lore-alpha" },
+            },
+            {
+                ...alpha,
+                type: "place",
+                name: { full: "The hill" },
+                address: { canonical: "test-note-place-alpha" },
+            },
+        ]);
+        const outline = (text: string) => {
+            respond(workspace, {
+                method: "textDocument/didChange",
+                params: { textDocument: { uri }, contentChanges: [{ text }] },
+            });
+            return respond(workspace, {
+                method: "textDocument/documentSymbol",
+                params: { textDocument: { uri } },
+            });
+        };
+        const text =
+            "---\r\ntype: lore\r\nshortcode: alpha\r\nname: {fr: {full: Unsaved}}\r\n---\r\nBody.";
+        expect(outline(text)).toEqual([
+            {
+                name: "Ályra",
+                kind: 1,
+                range: { start: { line: 0, character: 0 }, end: { line: 5, character: 5 } },
+                selectionRange: {
+                    start: { line: 2, character: 11 },
+                    end: { line: 2, character: 16 },
+                },
+            },
+        ]);
+        expect(outline(text.replace("lore", "place"))).toMatchObject([{ name: "The hill" }]);
+        expect(outline(text.replace("alpha", "newnote"))).toMatchObject([{ name: "newnote" }]);
+        expect(outline(text.replace("fr: {full: Unsaved}", "full: Written"))).toMatchObject([
+            { name: "Written" },
+        ]);
+        expect(outline("---\ntype: lore\nshortcode: [alpha\n---\n")).toEqual([]);
+        expect(outline("Body only.")).toEqual([]);
+    });
+
+    it("shows the shortcode for a new unsaved file with no index", () => {
+        const uri = pathToFileURL(path.join(root, "assets/content/New.md")).href;
+        respond(workspace, {
+            method: "textDocument/didOpen",
+            params: {
+                textDocument: {
+                    uri,
+                    text: "---\ntype: lore\nshortcode: newnote\nname: {fr: [Port]}\n---\n",
+                },
+            },
+        });
+        expect(
+            respond(workspace, {
+                method: "textDocument/documentSymbol",
+                params: { textDocument: { uri } },
+            }),
+        ).toMatchObject([{ name: "newnote" }]);
+    });
+
+    it("reads the title from the package that owns a foreign buffer", () => {
+        const foreign = foreignProject();
+        const uri = foreign.save("Alpha.md", "---\ntype: lore\nshortcode: alpha\n---\nBody.");
+        workspace.configureForeignRoots([foreign.directory]);
+        index([alpha]);
+        indexFor(workspace.foreignWorkspace(foreign.directory), [
+            {
+                ...alpha,
+                package: "other",
+                name: { full: "Foreign title" },
+                address: { canonical: "other-note-lore-alpha" },
+            },
+        ]);
+        expect(
+            respond(workspace, {
+                method: "textDocument/documentSymbol",
+                params: { textDocument: { uri } },
+            }),
+        ).toMatchObject([{ name: "Foreign title" }]);
+    });
+
     it("marks exact names and alternate names for editor display while retaining target identity", () => {
         const source = note("Source.md", "[[First Light");
         index([
