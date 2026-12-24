@@ -1,5 +1,17 @@
 # @heroiclands/content-language-server
 
+## 0.2.10
+
+### Patch Changes
+
+**Editor features**
+
+- The editor index rebuilds in the background, so the editor answers at once and after every save, and image recipes whose masters are in the art archives share one log line.
+
+**Editor features**
+
+- The document outline shows the open note’s title, including titles supplied by the content index.
+
 ## 0.2.9
 
 ### Patch Changes
