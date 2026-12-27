@@ -17,7 +17,7 @@ jobs:
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
             - name: Check for forbidden markers
-              uses: HeroicLands/.github/actions/todos@f0b4919bba1abe59bfca280bca1405f5634ee36e # main
+              uses: HeroicLands/.github/actions/todos@c2d4de80d1b8946bba35dbece1f3fc94c5e59fa6 # main
               with:
                   paths: .
             - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
