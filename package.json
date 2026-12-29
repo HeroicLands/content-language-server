@@ -21,7 +21,7 @@
         "changeset:version": "changeset version && npm install --package-lock-only"
     },
     "dependencies": {
-        "@heroiclands/package-build": "^25.13.34",
+        "@heroiclands/package-build": "^25.13.35",
         "yaml": "^2.8.1"
     },
     "devDependencies": {
