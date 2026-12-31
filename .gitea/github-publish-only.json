@@ -1,0 +1,20 @@
+{
+    "workflows": {
+        "release.yml": {
+            "jobs": ["publish"],
+            "triggers": {
+                "push": {
+                    "tags": ["v*"]
+                }
+            }
+        }
+    },
+    "uses": ["actions/checkout", "actions/setup-node"],
+    "npmRunScripts": [],
+    "commands": [
+        "npm publish --provenance",
+        "set -euo pipefail",
+        "awk '/^## /{c++; if (c>=2) exit; next} c==1{print}' CHANGELOG.md > \"$RUNNER_TEMP/notes.md\"",
+        "gh release create \"$GITHUB_REF_NAME\" --verify-tag --title \"$GITHUB_REF_NAME\" --notes-file \"$RUNNER_TEMP/notes.md\""
+    ]
+}
