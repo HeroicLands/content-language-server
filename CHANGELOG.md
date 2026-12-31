@@ -1,5 +1,15 @@
 # @heroiclands/content-language-server
 
+## 0.2.11
+
+### Patch Changes
+
+Update package-build to 25.13.34.
+
+Update package-build to 25.13.35.
+
+Update the file headers to 2027.
+
 ## 0.2.10
 
 ### Patch Changes
